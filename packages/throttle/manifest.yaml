@@ -1,0 +1,79 @@
+# =============================================================================
+# Package Manifest: throttle
+# =============================================================================
+# 스펙이 source of truth. 소스코드는 스펙에서 생성된 빌드 산출물이다.
+# =============================================================================
+
+package:
+  name: throttle
+  version: 1.0.0
+  description: 일정 간격으로 최대 1회만 실행되도록 호출을 제한하는 유틸리티
+  category: utils
+  tags: [throttle, rate-limit, performance, event-handling]
+  license: MIT
+  repository: https://github.com/woosgem-dev/spec-packages
+
+# -----------------------------------------------------------------------------
+# 스펙 (source of truth)
+# -----------------------------------------------------------------------------
+specs:
+  - throttle.spec.yaml
+
+exports:
+  functions: [throttle]
+  types: [ThrottledOptions, ThrottledFunction]
+
+# -----------------------------------------------------------------------------
+# 빌드 (스펙에서 생성된 소스코드)
+# -----------------------------------------------------------------------------
+builds:
+  typescript:
+    status: available
+    path: generated/typescript/throttle.ts
+    test: generated/typescript/throttle.test.ts
+    test_runner: vitest
+    test_result: 15/15 passed
+    spec_version: 1.0.0
+    built_at: 2026-02-11
+    install_hint: |
+      import { throttle } from '@spec-pkg/throttle'
+
+  python:
+    status: available
+    path: generated/python/throttle.py
+    test: generated/python/test_throttle.py
+    test_runner: pytest
+    test_result: 21/21 passed
+    spec_version: 1.0.0
+    built_at: 2026-02-11
+    install_hint: |
+      from spec_pkg_throttle import throttle
+
+  go:
+    status: planned
+  rust:
+    status: planned
+
+# -----------------------------------------------------------------------------
+# 의존성
+# -----------------------------------------------------------------------------
+dependencies:
+  external: []
+  spec: []
+
+# -----------------------------------------------------------------------------
+# 제약 조건
+# -----------------------------------------------------------------------------
+constraints:
+  stateful: true
+  side_effects: [timer]
+  deterministic: true
+  external_io: false
+
+# -----------------------------------------------------------------------------
+# 배포
+# -----------------------------------------------------------------------------
+distribution:
+  registry: spec-packages
+  npm: "@spec-pkg/throttle"
+  pypi: "spec-pkg-throttle"

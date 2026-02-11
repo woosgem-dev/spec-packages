@@ -1,0 +1,361 @@
+# =============================================================================
+# Spec: throttle
+# =============================================================================
+# 이 파일이 유일한 "소스"다. 코드는 이 스펙에서 생성된다.
+# 언어/프레임워크에 종속되지 않는다.
+# =============================================================================
+
+spec:
+  name: throttle
+  purpose: 일정 간격으로 최대 1회만 실행되도록 호출을 제한한다
+  version: 1.0.0
+
+# -----------------------------------------------------------------------------
+# 시그니처
+# -----------------------------------------------------------------------------
+signature:
+  generics:
+    F:
+      constraint: callable
+      description: 스로틀 대상. 반환 타입과 파라미터 타입을 보존한다.
+
+  input:
+    - name: fn
+      type: F
+      description: 스로틀할 대상 callable
+
+    - name: wait
+      type: integer_ms
+      description: 스로틀 간격 (밀리초)
+      constraints:
+        - ">= 0 (음수는 0으로 취급)"
+
+    - name: options
+      type: ThrottledOptions
+      optional: true
+      default:
+        leading: true
+        trailing: true
+
+  output:
+    type: ThrottledFunction<F>
+    description: |
+      스로틀된 callable.
+      원본 F와 동일한 파라미터를 받는다.
+      추가로 cancel, flush, pending 메서드를 제공한다.
+
+# -----------------------------------------------------------------------------
+# 타입 정의
+# -----------------------------------------------------------------------------
+types:
+  ThrottledOptions:
+    leading:
+      type: boolean
+      default: true
+      description: 스로틀 주기 시작 시 즉시 실행 (첫 호출에 실행)
+    trailing:
+      type: boolean
+      default: true
+      description: 스로틀 주기 종료 후 실행 (마지막 호출로 실행)
+
+  ThrottledFunction<F>:
+    call:
+      params: same_as(F)
+      returns: none
+      description: 스로틀된 호출
+    cancel:
+      params: none
+      returns: none
+      description: 대기 중인 trailing 호출을 취소한다
+    flush:
+      params: none
+      returns: return_type_of(F) | none
+      description: 대기 중인 trailing 호출을 즉시 실행하고 결과를 반환한다. 대기 중인 호출이 없으면 none.
+    pending:
+      params: none
+      returns: boolean
+      description: 현재 스로틀 주기가 활성 상태인지 반환한다
+
+# -----------------------------------------------------------------------------
+# 동작 규칙
+# -----------------------------------------------------------------------------
+behavior:
+  default_behavior:
+    - 첫 호출 시 즉시 fn을 실행한다 (leading)
+    - wait 시간 내 후속 호출은 실행하지 않고 인자만 저장한다
+    - wait 시간 경과 후, 저장된 마지막 인자로 fn을 실행한다 (trailing)
+    - 후속 호출이 들어와도 타이머를 리셋하지 않는다 (debounce와의 핵심 차이)
+
+  leading_mode:
+    - "leading: true이면 스로틀 주기 시작 시 즉시 fn을 실행한다"
+    - "leading: false이면 첫 호출에 즉시 실행하지 않는다"
+    - "leading: true, trailing: true에서 호출이 1번만 발생하면, leading으로 1번만 실행한다 (trailing 중복 실행 안 함)"
+
+  trailing_mode:
+    - "trailing: true이면 스로틀 주기 종료 시 마지막 인자로 fn을 실행한다"
+    - "trailing: false이면 주기 종료 시 실행하지 않는다"
+
+  timer_no_reset:
+    - 후속 호출이 들어와도 wait 타이머를 리셋하지 않는다
+    - 이것이 debounce와의 핵심 차이다
+    - debounce는 매 호출마다 타이머를 리셋하고, throttle은 리셋하지 않는다
+
+  cancel:
+    - "cancel() 호출 시 대기 중인 trailing 실행을 제거하고 내부 상태를 초기화한다"
+    - "cancel() 후 다시 호출하면 새로운 스로틀 주기가 시작된다"
+
+  flush:
+    - "flush() 호출 시 대기 중인 trailing 호출을 즉시 실행하고 fn의 반환값을 돌려준다"
+    - "leading으로 이미 실행했고 후속 호출이 없으면, flush()는 아무 것도 하지 않고 none을 반환한다"
+    - "대기 중인 trailing 호출이 없으면 flush()는 아무 것도 하지 않고 none을 반환한다"
+    - "flush() 실행 후 trailing이 중복 실행되지 않는다"
+
+  pending:
+    - "pending()은 스로틀 주기가 활성 상태이면 true, 아니면 false를 반환한다"
+
+  error_handling:
+    - "fn이 callable이 아니면 즉시 에러를 발생시킨다 (타입 에러)"
+    - "wait가 숫자가 아니거나 NaN이면 0으로 취급한다"
+    - "fn 실행 중 예외가 발생하면 그대로 호출자에게 전파하고, 내부 상태는 초기화한다"
+
+# -----------------------------------------------------------------------------
+# 엣지 케이스
+# -----------------------------------------------------------------------------
+edge_cases:
+  - id: E1
+    input: { wait: 0 }
+    expect: 다음 실행 가능 시점에 trailing이 실행된다 (즉시가 아닌, 지연 메커니즘의 최소 단위)
+
+  - id: E2
+    input: { wait: -1 }
+    expect: wait를 0으로 취급한다
+
+  - id: E3
+    input: { options: { leading: false, trailing: false } }
+    expect: fn이 절대 실행되지 않는다 (의도적 허용, 에러 없음)
+
+  - id: E4
+    scenario: "leading: true, trailing: true, 호출 1회"
+    expect: leading으로 1번만 실행된다 (trailing 중복 없음)
+
+  - id: E5
+    scenario: flush 직후 trailing
+    expect: flush()로 즉시 실행 후, trailing이 중복 실행되지 않는다
+
+  - id: E6
+    scenario: cancel 후 flush
+    expect: cancel() 후 flush()를 호출하면 아무 것도 실행하지 않는다
+
+  - id: E7
+    scenario: fn이 callable이 아닌 값
+    expect: 즉시 타입 에러 발생
+
+  - id: E8
+    scenario: fn 실행 중 예외 발생
+    expect: 예외를 전파하고 내부 상태를 초기화한다 (pending → false)
+
+# -----------------------------------------------------------------------------
+# 테스트 케이스
+# -----------------------------------------------------------------------------
+# 시간 표기: at 값은 테스트 시작(t=0)으로부터의 절대 시간(ms)
+# 타이머: 각 언어의 테스트 프레임워크에서 제공하는 가짜 타이머(fake/mock timer)를 사용한다
+# 핵심: debounce와 달리 후속 호출이 타이머를 리셋하지 않는다
+# -----------------------------------------------------------------------------
+test_cases:
+  - name: T1 - 기본 스로틀 (leading + trailing)
+    covers: [default_behavior]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { call: [3], at: 60 }
+      - { wait_until: 200 }
+    then:
+      call_count: 2
+      calls:
+        - { args: [1], at: 0 }       # leading 즉시 실행
+        - { args: [3], at: 100 }     # trailing 실행 (타이머 리셋 없이 t=100에 발화)
+
+  - name: T2 - leading only
+    covers: [leading_mode]
+    given:
+      wait: 100
+      options: { leading: true, trailing: false }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { call: [3], at: 60 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [1]
+      called_at: 0
+
+  - name: T3 - trailing only
+    covers: [trailing_mode]
+    given:
+      wait: 100
+      options: { leading: false, trailing: true }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { call: [3], at: 60 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [3]
+      called_at: 100
+
+  - name: T4 - leading + trailing, 단일 호출
+    covers: [leading_mode, E4]
+    given:
+      wait: 100
+      options: { leading: true, trailing: true }
+    when:
+      - { call: [1], at: 0 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [1]
+      called_at: 0
+
+  - name: T5 - 여러 스로틀 주기
+    covers: [default_behavior, timer_no_reset]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }         # 주기 1: leading
+      - { call: [2], at: 50 }        # 주기 1: trailing args 갱신
+      - { wait_until: 200 }          # 주기 1: trailing 실행 (t=100), 주기 종료
+      - { call: [3], at: 200 }       # 주기 2: leading
+      - { wait_until: 400 }          # 주기 2: trailing 없음 (단일 호출)
+    then:
+      call_count: 3
+      calls:
+        - { args: [1], at: 0 }
+        - { args: [2], at: 100 }
+        - { args: [3], at: 200 }
+
+  - name: T6 - cancel로 trailing 실행 방지
+    covers: [cancel]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { cancel: true, at: 50 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [1]
+      called_at: 0
+
+  - name: T7 - cancel 후 재호출
+    covers: [cancel]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { cancel: true, at: 50 }
+      - { call: [2], at: 80 }
+      - { wait_until: 200 }
+    then:
+      call_count: 2
+      calls:
+        - { args: [1], at: 0 }       # 주기 1 leading
+        - { args: [2], at: 80 }      # 주기 2 leading (cancel 후 새 주기)
+
+  - name: T8 - flush 동작
+    covers: [flush]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { flush: true, at: 50 }
+    then:
+      call_count: 2
+      calls:
+        - { args: [1], at: 0 }       # leading
+        - { args: [2], at: 50 }      # flush
+
+  - name: T9 - flush 후 trailing 중복 방지
+    covers: [flush, E5]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { flush: true, at: 50 }
+      - { wait_until: 200 }
+    then:
+      call_count: 2
+
+  - name: T10 - cancel 후 flush
+    covers: [cancel, flush, E6]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { cancel: true, at: 50 }
+      - { flush: true, at: 60 }
+    then:
+      call_count: 1
+
+  - name: T11 - pending 상태
+    covers: [pending]
+    given:
+      wait: 100
+    when:
+      - { check_pending: true, at: 0 }
+      - { call: [1], at: 10 }
+      - { check_pending: true, at: 20 }
+      - { wait_until: 120 }
+      - { check_pending: true, at: 120 }
+    then:
+      pending_results: [false, true, false]
+
+  - name: T12 - wait가 0일 때
+    covers: [E1]
+    given:
+      wait: 0
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 0 }
+      - { wait_until: 1 }
+    then:
+      call_count: 2
+
+  - name: T13 - leading false + trailing false
+    covers: [E3]
+    given:
+      wait: 100
+      options: { leading: false, trailing: false }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 50 }
+      - { wait_until: 200 }
+    then:
+      call_count: 0
+
+  - name: T14 - fn이 callable이 아닌 경우
+    covers: [error_handling, E7]
+    given:
+      fn: 42
+      wait: 100
+    when:
+      - { construct: true }
+    then:
+      error: type_error
+
+  - name: T15 - fn 실행 중 예외
+    covers: [error_handling, E8]
+    given:
+      fn: "callable that throws an error"
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+    then:
+      error_propagated: true
+      pending_after: false
