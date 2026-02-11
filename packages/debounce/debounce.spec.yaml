@@ -1,0 +1,384 @@
+# =============================================================================
+# Spec: debounce
+# =============================================================================
+# 이 파일이 유일한 "소스"다. 코드는 이 스펙에서 생성된다.
+# 언어/프레임워크에 종속되지 않는다.
+# =============================================================================
+
+spec:
+  name: debounce
+  purpose: 연속 호출을 지연시켜 마지막(또는 첫) 호출만 실행한다
+  version: 1.1.0
+
+# -----------------------------------------------------------------------------
+# 시그니처
+# -----------------------------------------------------------------------------
+# 타입 표기는 언어 중립적 의사 표기법을 사용한다.
+# 각 언어의 코드 생성 시 해당 언어의 타입 시스템에 맞게 변환한다.
+# -----------------------------------------------------------------------------
+signature:
+  generics:
+    F:
+      constraint: callable     # 호출 가능한 객체 (함수, 메서드, 람다 등)
+      description: 디바운스 대상. 반환 타입과 파라미터 타입을 보존한다.
+
+  input:
+    - name: fn
+      type: F
+      description: 디바운스할 대상 callable
+
+    - name: wait
+      type: integer_ms
+      description: 지연 시간 (밀리초)
+      constraints:
+        - ">= 0 (음수는 0으로 취급)"
+
+    - name: options
+      type: DebouncedOptions
+      optional: true
+      default:
+        leading: false
+        trailing: true
+        max_wait: none
+
+  output:
+    type: DebouncedFunction<F>
+    description: |
+      디바운스된 callable.
+      원본 F와 동일한 파라미터를 받는다.
+      추가로 cancel, flush, pending 메서드를 제공한다.
+
+# -----------------------------------------------------------------------------
+# 타입 정의
+# -----------------------------------------------------------------------------
+types:
+  DebouncedOptions:
+    leading:
+      type: boolean
+      default: false
+      description: 대기 시작 시 즉시 실행 (첫 호출에 실행)
+    trailing:
+      type: boolean
+      default: true
+      description: 대기 종료 후 실행 (마지막 호출로 실행)
+    max_wait:
+      type: integer_ms | none
+      default: none
+      description: 최대 대기 시간. 이 시간이 지나면 강제 실행.
+
+  DebouncedFunction<F>:
+    call:
+      params: same_as(F)
+      returns: none
+      description: 디바운스된 호출
+    cancel:
+      params: none
+      returns: none
+      description: 대기 중인 호출을 취소한다
+    flush:
+      params: none
+      returns: return_type_of(F) | none
+      description: 대기 중인 호출을 즉시 실행하고 결과를 반환한다. 대기 중인 호출이 없으면 none.
+    pending:
+      params: none
+      returns: boolean
+      description: 현재 대기 중인 호출이 있는지 반환한다
+
+# -----------------------------------------------------------------------------
+# 동작 규칙
+# -----------------------------------------------------------------------------
+behavior:
+  trailing_default:
+    - wait 시간 내 재호출되면 대기를 리셋한다
+    - 마지막 호출로부터 wait ms가 경과하면 fn을 실행한다
+    - fn에 전달되는 인자는 마지막 호출의 인자다
+
+  leading_mode:
+    - "leading: true이면 대기 시작 시 즉시 fn을 실행한다"
+    - "leading: true, trailing: false이면 첫 호출만 실행하고 후속 호출은 무시한다"
+    - "leading: true, trailing: true이면 첫 호출 즉시 실행 + 대기 종료 후 마지막 호출도 실행"
+    - "leading: true, trailing: true에서 호출이 1번만 발생하면, leading으로 1번만 실행한다 (trailing 중복 실행 안 함)"
+
+  max_wait:
+    - "max_wait가 설정되면, 첫 호출 시점부터 max_wait ms 이내에 반드시 한 번 실행된다"
+    - "max_wait < wait이면 max_wait를 wait 값으로 조정한다"
+
+  cancel:
+    - "cancel() 호출 시 대기 중인 지연 실행을 제거하고 내부 상태를 초기화한다"
+    - "cancel() 후 다시 호출하면 새로운 대기가 시작된다"
+
+  flush:
+    - "flush() 호출 시 대기 중인 fn을 즉시 실행하고 fn의 반환값을 돌려준다"
+    - "대기 중인 호출이 없으면 flush()는 아무 것도 하지 않고 none을 반환한다"
+    - "flush() 실행 후 trailing이 중복 실행되지 않는다"
+
+  pending:
+    - "pending()은 대기 중인 호출이 있으면 true, 없으면 false를 반환한다"
+
+  error_handling:
+    - "fn이 callable이 아니면 즉시 에러를 발생시킨다 (타입 에러)"
+    - "wait가 숫자가 아니거나 NaN이면 0으로 취급한다"
+    - "fn 실행 중 예외가 발생하면 그대로 호출자에게 전파하고, 내부 상태는 초기화한다"
+
+# -----------------------------------------------------------------------------
+# 엣지 케이스
+# -----------------------------------------------------------------------------
+edge_cases:
+  - id: E1
+    input: { wait: 0 }
+    expect: 다음 실행 가능 시점에 실행한다 (즉시가 아닌, 지연 메커니즘의 최소 단위)
+
+  - id: E2
+    input: { wait: -1 }
+    expect: wait를 0으로 취급한다
+
+  - id: E3
+    input: { options: { leading: false, trailing: false } }
+    expect: fn이 절대 실행되지 않는다 (의도적 허용, 에러 없음)
+
+  - id: E4
+    input: { options: { max_wait: 50 }, wait: 100 }
+    expect: max_wait를 100(= wait)으로 조정한다
+
+  - id: E5
+    scenario: flush 직후 trailing
+    expect: flush()로 즉시 실행 후, trailing이 중복 실행되지 않는다
+
+  - id: E6
+    scenario: cancel 후 flush
+    expect: cancel() 후 flush()를 호출하면 아무 것도 실행하지 않는다
+
+  - id: E7
+    scenario: rapid fire with max_wait
+    expect: 1ms 간격으로 1000번 호출, max_wait=100이면 약 10회 실행된다
+
+  - id: E8
+    scenario: fn이 callable이 아닌 값
+    expect: 즉시 타입 에러 발생
+
+  - id: E9
+    scenario: fn 실행 중 예외 발생
+    expect: 예외를 전파하고 내부 상태를 초기화한다 (pending → false)
+
+  - id: E10
+    scenario: "leading: true, trailing: true, 호출 1회"
+    expect: leading으로 1번만 실행된다 (trailing 중복 없음)
+
+# -----------------------------------------------------------------------------
+# 테스트 케이스
+# -----------------------------------------------------------------------------
+# 시간 표기: at 값은 테스트 시작(t=0)으로부터의 절대 시간(ms)
+# 타이머: 각 언어의 테스트 프레임워크에서 제공하는 가짜 타이머(fake/mock timer)를 사용한다
+# 검증: call_count, called_with, called_at은 fn이 실제로 호출된 결과를 검증한다
+# -----------------------------------------------------------------------------
+test_cases:
+  - name: T1 - 기본 trailing 디바운스
+    covers: [trailing_default]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { call: [3], at: 60 }
+      - { wait_until: 160 }
+    then:
+      call_count: 1
+      called_with: [3]
+      called_at: 160
+
+  - name: T2 - leading 모드
+    covers: [leading_mode]
+    given:
+      wait: 100
+      options: { leading: true, trailing: false }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 30 }
+      - { call: [3], at: 60 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [1]
+      called_at: 0
+
+  - name: T3 - leading + trailing 모드
+    covers: [leading_mode]
+    given:
+      wait: 100
+      options: { leading: true, trailing: true }
+    when:
+      - { call: ["a"], at: 0 }
+      - { call: ["b"], at: 30 }
+      - { call: ["c"], at: 60 }
+      - { wait_until: 200 }
+    then:
+      call_count: 2
+      calls:
+        - { args: ["a"], at: 0 }
+        - { args: ["c"], at: 160 }
+
+  - name: T4 - leading + trailing, 단일 호출
+    covers: [leading_mode, E10]
+    given:
+      wait: 100
+      options: { leading: true, trailing: true }
+    when:
+      - { call: [1], at: 0 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [1]
+      called_at: 0
+
+  - name: T5 - max_wait 강제 실행
+    covers: [max_wait]
+    given:
+      wait: 100
+      options: { max_wait: 150 }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 50 }
+      - { call: [3], at: 100 }
+      - { call: [4], at: 140 }
+      - { wait_until: 300 }
+    then:
+      call_count: 2
+      calls:
+        - { args: [4], at: 150 }     # max_wait 도달. 마지막 인자는 [4]
+        - { args: [4], at: 240 }     # trailing 실행
+
+  - name: T6 - max_wait + leading 조합
+    covers: [max_wait, leading_mode]
+    given:
+      wait: 100
+      options: { leading: true, trailing: true, max_wait: 150 }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 50 }
+      - { call: [3], at: 100 }
+      - { call: [4], at: 140 }
+      - { wait_until: 300 }
+    then:
+      call_count: 3
+      calls:
+        - { args: [1], at: 0 }       # leading 즉시 실행
+        - { args: [4], at: 150 }     # max_wait 강제 실행
+        - { args: [4], at: 240 }     # trailing 실행
+
+  - name: T7 - cancel 동작
+    covers: [cancel]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { cancel: true, at: 50 }
+      - { wait_until: 200 }
+    then:
+      call_count: 0
+
+  - name: T8 - cancel 후 재호출
+    covers: [cancel]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { cancel: true, at: 50 }
+      - { call: [2], at: 80 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+      called_with: [2]
+      called_at: 180
+
+  - name: T9 - flush 동작
+    covers: [flush]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { flush: true, at: 50 }
+    then:
+      call_count: 1
+      called_with: [1]
+      called_at: 50
+
+  - name: T10 - flush 후 trailing 중복 방지
+    covers: [flush, E5]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { flush: true, at: 50 }
+      - { wait_until: 200 }
+    then:
+      call_count: 1
+
+  - name: T11 - cancel 후 flush
+    covers: [cancel, flush, E6]
+    given:
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { cancel: true, at: 50 }
+      - { flush: true, at: 60 }
+    then:
+      call_count: 0
+
+  - name: T12 - pending 상태
+    covers: [pending]
+    given:
+      wait: 100
+    when:
+      - { check_pending: true, at: 0 }
+      - { call: [1], at: 10 }
+      - { check_pending: true, at: 20 }
+      - { wait_until: 120 }
+      - { check_pending: true, at: 120 }
+    then:
+      pending_results: [false, true, false]
+
+  - name: T13 - wait가 0일 때
+    covers: [E1]
+    given:
+      wait: 0
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 0 }
+      - { wait_until: 1 }
+    then:
+      call_count: 1
+      called_with: [2]
+
+  - name: T14 - leading false + trailing false
+    covers: [E3]
+    given:
+      wait: 100
+      options: { leading: false, trailing: false }
+    when:
+      - { call: [1], at: 0 }
+      - { call: [2], at: 50 }
+      - { wait_until: 200 }
+    then:
+      call_count: 0
+
+  - name: T15 - fn이 callable이 아닌 경우
+    covers: [error_handling, E8]
+    given:
+      fn: 42
+      wait: 100
+    when:
+      - { construct: true }
+    then:
+      error: type_error
+
+  - name: T16 - fn 실행 중 예외
+    covers: [error_handling, E9]
+    given:
+      fn: "callable that throws an error"
+      wait: 100
+    when:
+      - { call: [1], at: 0 }
+      - { wait_until: 100 }
+    then:
+      error_propagated: true
+      pending_after: false
